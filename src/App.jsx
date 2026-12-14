@@ -1,7 +1,73 @@
 import { useState, useEffect, useRef } from "react";
 import "./App.css";
+import { supabase } from "./supabaseClient";
 
+// Estes dados antigos nunca são apagados nem enviados automaticamente.
 const CHAVE = "gestor-encomendas-v1";
+const COLUNAS = "id, produto, valor, pontos, data, estado";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function normalizarEncomenda(item) {
+  return {
+    id: item.id,
+    produto: item.produto,
+    valor: Number(item.valor),
+    pontos: Number(item.pontos),
+    data: item.data || "",
+    estado: item.estado,
+  };
+}
+
+function encomendaValida(item) {
+  return (
+    item && typeof item === "object" &&
+    typeof item.produto === "string" && item.produto.trim().length > 0 &&
+    Number.isFinite(Number(item.valor)) && Number(item.valor) >= 0 &&
+    Number.isInteger(Number(item.pontos)) && Number(item.pontos) >= 0 &&
+    (item.data == null || item.data === "" ||
+      (typeof item.data === "string" && /^\d{4}-\d{2}-\d{2}$/.test(item.data))) &&
+    ["Pendente", "Entregue"].includes(item.estado)
+  );
+}
+
+function linhaParaGuardar(item, id, utilizadorId) {
+  return {
+    id,
+    user_id: utilizadorId,
+    produto: item.produto.trim(),
+    valor: Number(item.valor),
+    pontos: Number(item.pontos),
+    data: item.data || null,
+    estado: item.estado,
+  };
+}
+
+// Carrega também contas com mais de 1000 encomendas (paginação da API).
+async function consultarEncomendas() {
+  const todas = [];
+  const tamanhoPagina = 500;
+  for (let inicio = 0; ; inicio += tamanhoPagina) {
+    const { data, error } = await supabase
+      .from("encomendas")
+      .select(COLUNAS)
+      .order("created_at", { ascending: false })
+      .range(inicio, inicio + tamanhoPagina - 1);
+    if (error) throw error;
+    todas.push(...(data || []).map(normalizarEncomenda));
+    if (!data || data.length < tamanhoPagina) break;
+  }
+  return todas;
+}
+
+async function inserirPorLotes(linhas) {
+  const lote = 100;
+  for (let i = 0; i < linhas.length; i += lote) {
+    const { error } = await supabase
+      .from("encomendas")
+      .insert(linhas.slice(i, i + lote));
+    if (error) throw error;
+  }
+}
 
 function lerEncomendas() {
   try {
@@ -23,33 +89,240 @@ function formatarMoeda(valor) {
 }
 
 function App() {
-  const [encomendas, setEncomendas] = useState(lerEncomendas);
+  const [utilizador, setUtilizador] = useState(null);
+  const [sessaoVerificada, setSessaoVerificada] = useState(false);
+  const [dadosDaConta, setDadosDaConta] = useState(null);
+  const [erroLeitura, setErroLeitura] = useState("");
+  const [recarregar, setRecarregar] = useState(0);
+  const [ocupado, setOcupado] = useState(false);
+  const [encomendas, setEncomendas] = useState([]);
   const [produto, setProduto] = useState("");
   const [pesquisa, setPesquisa] = useState("");
   const [filtroEstado, setFiltroEstado] = useState("Todos");
-  const ficheiroCopiaRef = useRef(null);
-
-const [filtroMes, setFiltroMes] = useState("Todos");
-
+  const [filtroMes, setFiltroMes] = useState("Todos");
   const [valor, setValor] = useState("");
   const [pontos, setPontos] = useState("");
-
-const [metaMensal, setMetaMensal] = useState(
-  () => localStorage.getItem("meta-mensal-v1") ?? "300"
-);
-
   const [data, setData] = useState("");
   const [idEmEdicao, setIdEmEdicao] = useState(null);
+  const [metaPorConta, setMetaPorConta] = useState({
+    id: null, mes: null, valor: "300", guardado: null, origem: "predefinida",
+  });
+  const [metaCarregando, setMetaCarregando] = useState(false);
+  const [metaGuardando, setMetaGuardando] = useState(false);
+  const [metaErro, setMetaErro] = useState("");
+  const [metaAviso, setMetaAviso] = useState("");
+  const [recarregarMetas, setRecarregarMetas] = useState(0);
+  const ficheiroCopiaRef = useRef(null);
+  const contaAtualRef = useRef(null);
+  const idConta = utilizador?.id || null;
+  contaAtualRef.current = idConta;
+
+  const hoje = new Date();
+  const mesAtual = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}`;
+  const nomeMes = hoje.toLocaleDateString("pt-PT", { month: "long", year: "numeric" });
+
+  const metaPronta = metaPorConta.id === idConta && metaPorConta.mes === mesAtual;
+  const metaMensal = metaPronta ? metaPorConta.valor : "300";
+  const metaAlterada = metaPronta && metaMensal !== metaPorConta.guardado;
+
+  function mudarMetaMensal(novoValor) {
+    if (!metaPronta || metaGuardando) return;
+    setMetaPorConta((anterior) =>
+      anterior.id === idConta && anterior.mes === mesAtual
+        ? { ...anterior, valor: novoValor }
+        : anterior
+    );
+    setMetaAviso("");
+    setMetaErro("");
+  }
+
+  async function guardarMetaMensal() {
+    if (!idConta || !metaPronta || metaGuardando) return;
+    const numero = Number(metaMensal);
+    if (!/^\d+$/.test(metaMensal.trim()) || !Number.isInteger(numero) ||
+        numero < 1 || numero > 2147483647) {
+      setMetaErro("Indica um número inteiro de pontos, superior a zero.");
+      return;
+    }
+
+    const idAoGuardar = idConta;
+    const mesAoGuardar = mesAtual;
+    setMetaGuardando(true);
+    setMetaErro("");
+    setMetaAviso("");
+    try {
+      const { error } = await supabase
+        .from("metas_mensais")
+        .upsert({
+          user_id: idAoGuardar,
+          mes: mesAoGuardar,
+          pontos: numero,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: "user_id,mes" });
+      if (error) throw error;
+      if (contaAtualRef.current === idAoGuardar) {
+        setMetaPorConta((anterior) =>
+          anterior.id === idAoGuardar && anterior.mes === mesAoGuardar
+            ? { ...anterior, valor: String(numero), guardado: String(numero), origem: "online" }
+            : anterior
+        );
+        setMetaAviso(`Meta de ${nomeMes} guardada na tua conta!`);
+      }
+    } catch (error) {
+      if (contaAtualRef.current === idAoGuardar) {
+        setMetaErro(`Não foi possível guardar a meta: ${error.message}`);
+      }
+    } finally {
+      setMetaGuardando(false);
+    }
+  }
 
   useEffect(() => {
-    localStorage.setItem(CHAVE, JSON.stringify(encomendas));
-  }, [encomendas]);
+    let ativo = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      (_evento, sessao) => {
+        if (!ativo) return;
+        setUtilizador(sessao?.user || null);
+        setSessaoVerificada(true);
+      }
+    );
+    // Verificação inicial da sessão através do servidor de autenticação.
+    supabase.auth.getUser().then(({ data, error }) => {
+      if (!ativo) return;
+      if (!error) setUtilizador(data.user || null);
+      setSessaoVerificada(true);
+    }).catch(() => {
+      if (ativo) setSessaoVerificada(true);
+    });
+    return () => { ativo = false; subscription.unsubscribe(); };
+  }, []);
 
+  // As metas agora são lidas da conta e do mês. Uma meta antiga do navegador
+  // só aparece como proposta para sincronização, nunca é enviada automaticamente.
+  useEffect(() => {
+    let ativo = true;
+    setMetaPorConta({
+      id: null, mes: null, valor: "300", guardado: null, origem: "predefinida",
+    });
+    setMetaErro("");
+    setMetaAviso("");
+    if (!idConta) {
+      setMetaCarregando(false);
+      return () => { ativo = false; };
+    }
+    setMetaCarregando(true);
 
-useEffect(() => {
-  localStorage.setItem("meta-mensal-v1", metaMensal);
-}, [metaMensal]);
+    async function carregarMeta() {
+      try {
+        const { data, error } = await supabase
+          .from("metas_mensais")
+          .select("pontos")
+          .eq("user_id", idConta)
+          .eq("mes", mesAtual)
+          .maybeSingle();
+        if (error) throw error;
+        if (!ativo) return;
 
+        if (data) {
+          setMetaPorConta({
+            id: idConta, mes: mesAtual,
+            valor: String(data.pontos), guardado: String(data.pontos), origem: "online",
+          });
+          setMetaAviso("Meta carregada da tua conta Supabase.");
+        } else {
+          const antiga = localStorage.getItem(`meta-mensal-conta-v2-${idConta}`);
+          // O formato antigo não guardava o mês. Propômo-lo apenas no
+          // primeiro mês de utilização desta versão, para não o repetir em janeiro.
+          const chaveMesLegado = `meta-legada-primeiro-mes-v3-${idConta}`;
+          let mesDoLegado = localStorage.getItem(chaveMesLegado);
+          if (!mesDoLegado) {
+            mesDoLegado = mesAtual;
+            localStorage.setItem(chaveMesLegado, mesAtual);
+          }
+          const antigaValida = mesDoLegado === mesAtual && antiga !== null &&
+            Number.isInteger(Number(antiga)) && Number(antiga) > 0 &&
+            Number(antiga) <= 2147483647;
+          setMetaPorConta({
+            id: idConta, mes: mesAtual,
+            valor: antigaValida ? antiga : "300",
+            guardado: null,
+            origem: antigaValida ? "navegador" : "predefinida",
+          });
+          setMetaAviso(antigaValida
+            ? "Encontrei uma meta neste navegador. Guarda-a online se for a meta deste mês."
+            : "Esta meta ainda não está guardada online.");
+        }
+      } catch (error) {
+        if (ativo) setMetaErro(`Não foi possível carregar a meta: ${error.message}`);
+      } finally {
+        if (ativo) setMetaCarregando(false);
+      }
+    }
+    carregarMeta();
+    return () => { ativo = false; };
+  }, [idConta, mesAtual, recarregarMetas]);
+
+  useEffect(() => {
+    let ativo = true;
+    setEncomendas([]);
+    setDadosDaConta(null);
+    setErroLeitura("");
+    if (!idConta) return () => { ativo = false; };
+
+    consultarEncomendas().then((registos) => {
+      if (!ativo) return;
+      setEncomendas(registos);
+      setDadosDaConta(idConta);
+    }).catch((error) => {
+      if (ativo) setErroLeitura(error.message || "Não foi possível ler a base de dados.");
+    });
+    return () => { ativo = false; };
+  }, [idConta, recarregar]);
+
+  async function atualizarEncomendas() {
+    const idAoIniciar = idConta;
+    const registos = await consultarEncomendas();
+    if (contaAtualRef.current === idAoIniciar) setEncomendas(registos);
+  }
+
+  async function terminarSessao() {
+    if (ocupado) return;
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      alert(`Não foi possível terminar sessão: ${error.message}`);
+      return;
+    }
+    window.location.assign("/auth-test");
+  }
+
+  // Os registos antigos mantêm-se no navegador, até autorização explícita.
+  const antigas = lerEncomendas();
+  const idsNaConta = new Set(encomendas.map((item) => item.id));
+  const antigasPorMigrar = antigas.filter(
+    (item) => encomendaValida(item) && UUID.test(item.id || "") && !idsNaConta.has(item.id)
+  );
+
+  async function migrarAntigas() {
+    if (ocupado || !idConta || !antigasPorMigrar.length) return;
+    const confirmar = window.confirm(
+      `Encontrámos ${antigasPorMigrar.length} encomenda(s) antiga(s) neste navegador.\n\n` +
+      "Confirma que são tuas e queres associá-las à conta com sessão iniciada? " +
+      "Não serão removidas do navegador."
+    );
+    if (!confirmar) return;
+    setOcupado(true);
+    try {
+      const linhas = antigasPorMigrar.map((item) => linhaParaGuardar(item, item.id, idConta));
+      await inserirPorLotes(linhas);
+      await atualizarEncomendas();
+      // As metas antigas ficam intactas no navegador.
+      // A meta mensal é sincronizada separadamente pelo botão "Guardar meta online".
+      alert("Encomendas antigas importadas! A cópia no navegador continua intacta.");
+    } catch (error) {
+      alert(`Falha na migração: ${error.message}. Atualiza a página e verifica os registos antes de repetir.`);
+      try { await atualizarEncomendas(); } catch { /* mantém dados anteriores */ }
+    } finally { setOcupado(false); }
+  }
 
   const valorTotal = encomendas.reduce(
     (total, item) => total + item.valor,
@@ -61,17 +334,6 @@ useEffect(() => {
     0
   );
 
-
-const hoje = new Date();
-
-const mesAtual = `${hoje.getFullYear()}-${String(
-  hoje.getMonth() + 1
-).padStart(2, "0")}`;
-
-const nomeMes = hoje.toLocaleDateString("pt-PT", {
-  month: "long",
-  year: "numeric",
-});
 
 const pontosDoMes = encomendas
   .filter((item) => item.data?.startsWith(mesAtual))
@@ -211,83 +473,113 @@ const maiorVenda = Math.max(
     });
   }
 
-  function adicionarEncomenda(evento) {
+  async function adicionarEncomenda(evento) {
     evento.preventDefault();
+    if (!idConta || ocupado) return;
 
     const valorNumerico = Number(valor);
     const pontosNumericos = Number(pontos);
-
     if (
-      !produto.trim() ||
-      !data ||
-      !Number.isFinite(valorNumerico) ||
-      valorNumerico <= 0 ||
-      !Number.isInteger(pontosNumericos) ||
-      pontosNumericos < 0
+      !produto.trim() || !data ||
+      !Number.isFinite(valorNumerico) || valorNumerico <= 0 ||
+      !Number.isInteger(pontosNumericos) || pontosNumericos < 0
     ) {
       alert("Preenche corretamente o produto, a data, o valor e os pontos.");
       return;
     }
 
-    if (idEmEdicao !== null) {
-      // Atualiza a encomenda sem alterar o seu ID nem o estado.
-      setEncomendas((anteriores) =>
-        anteriores.map((item) =>
-          item.id === idEmEdicao
-            ? {
-                ...item,
-                produto: produto.trim(),
-                valor: valorNumerico,
-                pontos: pontosNumericos,
-                data,
-              }
-            : item
-        )
-      );
-    } else {
-      const novaEncomenda = {
-        id: crypto.randomUUID(),
-        produto: produto.trim(),
-        valor: valorNumerico,
-        pontos: pontosNumericos,
-        data,
-        estado: "Pendente",
-      };
-
-      setEncomendas((anteriores) => [novaEncomenda, ...anteriores]);
-    }
-
-    limparFormulario();
+    setOcupado(true);
+    try {
+      if (idEmEdicao !== null) {
+        const { data: atualizado, error } = await supabase
+          .from("encomendas")
+          .update({ produto: produto.trim(), valor: valorNumerico, pontos: pontosNumericos, data })
+          .eq("id", idEmEdicao)
+          .eq("user_id", idConta)
+          .select(COLUNAS)
+          .single();
+        if (error) throw error;
+        if (contaAtualRef.current === idConta) {
+          setEncomendas((anteriores) => anteriores.map((item) =>
+            item.id === idEmEdicao ? normalizarEncomenda(atualizado) : item
+          ));
+        }
+      } else {
+        const { data: criada, error } = await supabase
+          .from("encomendas")
+          .insert({
+            user_id: idConta,
+            produto: produto.trim(),
+            valor: valorNumerico,
+            pontos: pontosNumericos,
+            data,
+            estado: "Pendente",
+          })
+          .select(COLUNAS)
+          .single();
+        if (error) throw error;
+        if (contaAtualRef.current === idConta) {
+          setEncomendas((anteriores) => [normalizarEncomenda(criada), ...anteriores]);
+        }
+      }
+      if (contaAtualRef.current === idConta) limparFormulario();
+    } catch (error) {
+      alert(`Não foi possível guardar a encomenda: ${error.message}`);
+    } finally { setOcupado(false); }
   }
 
-  function alterarEstado(id) {
-    setEncomendas((anteriores) =>
-      anteriores.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              estado:
-                item.estado === "Pendente"
-                  ? "Entregue"
-                  : "Pendente",
-            }
-          : item
-      )
-    );
+  async function alterarEstado(id) {
+    if (!idConta || ocupado) return;
+    const item = encomendas.find((registo) => registo.id === id);
+    if (!item) return;
+    const novoEstado = item.estado === "Pendente" ? "Entregue" : "Pendente";
+    setOcupado(true);
+    try {
+      const { data: atualizado, error } = await supabase
+        .from("encomendas")
+        .update({ estado: novoEstado })
+        .eq("id", id)
+        .eq("user_id", idConta)
+        .select(COLUNAS)
+        .single();
+      if (error) throw error;
+      if (contaAtualRef.current === idConta) {
+        setEncomendas((anteriores) => anteriores.map((registo) =>
+          registo.id === id ? normalizarEncomenda(atualizado) : registo
+        ));
+      }
+    } catch (error) {
+      alert(`Não foi possível alterar o estado: ${error.message}`);
+    } finally { setOcupado(false); }
   }
 
-  function eliminarEncomenda(id) {
-    if (!window.confirm("Eliminar esta encomenda?")) return;
-
-    setEncomendas((anteriores) =>
-      anteriores.filter((item) => item.id !== id)
-    );
-
-    if (idEmEdicao === id) limparFormulario();
+  async function eliminarEncomenda(id) {
+    if (!idConta || ocupado) return;
+    if (!window.confirm("Eliminar esta encomenda da tua conta?")) return;
+    setOcupado(true);
+    try {
+      const { data: apagada, error } = await supabase
+        .from("encomendas")
+        .delete()
+        .eq("id", id)
+        .eq("user_id", idConta)
+        .select("id")
+        .single();
+      if (error || !apagada) throw error || new Error("Registo não encontrado.");
+      if (contaAtualRef.current === idConta) {
+        setEncomendas((anteriores) => anteriores.filter((item) => item.id !== id));
+        if (idEmEdicao === id) limparFormulario();
+      }
+    } catch (error) {
+      alert(`Não foi possível eliminar: ${error.message}`);
+    } finally { setOcupado(false); }
   }
-
 
 function exportarCopia() {
+  if (!metaPronta) {
+    alert("Aguarda que a tua meta seja carregada antes de fazeres uma cópia.");
+    return;
+  }
   const copia = {
     versao: 1,
     dataExportacao: new Date().toISOString(),
@@ -319,75 +611,102 @@ function exportarCopia() {
   async function importarCopia(evento) {
     const ficheiro = evento.target.files?.[0];
     evento.target.value = "";
-  
-    if (!ficheiro) return;
-  
+    if (!ficheiro || ocupado || !idConta) return;
     if (ficheiro.size > 2 * 1024 * 1024) {
       alert("O ficheiro é demasiado grande.");
       return;
     }
-  
+
+    let copia;
     try {
-      const conteudo = await ficheiro.text();
-      const copia = JSON.parse(conteudo);
-  
-      const encomendasValidas =
-        copia !== null &&
-        typeof copia === "object" &&
-        copia.versao === 1 &&
-        Array.isArray(copia.encomendas) &&
-        copia.encomendas.every((item) =>
-          item !== null &&
-          typeof item === "object" &&
-          typeof item.id === "string" &&
-          typeof item.produto === "string" &&
-          item.produto.trim().length > 0 &&
-          Number.isFinite(item.valor) &&
-          item.valor >= 0 &&
-          Number.isFinite(item.pontos) &&
-          item.pontos >= 0 &&
-          ["Pendente", "Entregue"].includes(item.estado) &&
-          (
-            !item.data ||
-            (
-              typeof item.data === "string" &&
-              /^\d{4}-\d{2}-\d{2}$/.test(item.data)
-            )
-          )
-        );
-  
-      const metaValida =
-        copia !== null &&
-        Number.isFinite(Number(copia.metaMensal)) &&
-        Number(copia.metaMensal) >= 1;
-  
-      if (!encomendasValidas || !metaValida) {
-        alert("Este ficheiro não é uma cópia válida.");
-        return;
-      }
-  
-      const confirmar = window.confirm(
-        "Atenção! Restaurar esta cópia vai substituir " +
-        "as encomendas atuais. Queres continuar?"
-      );
-  
-      if (!confirmar) return;
-  
-      setEncomendas(copia.encomendas);
-      setMetaMensal(String(copia.metaMensal));
-  
-      setPesquisa("");
-      setFiltroEstado("Todos");
-      setFiltroMes("Todos");
-      limparFormulario();
-  
-      alert("Cópia de segurança restaurada com sucesso!");
+      copia = JSON.parse(await ficheiro.text());
     } catch {
       alert("Não foi possível ler o ficheiro JSON.");
+      return;
     }
-  }
-  
+    const dadosValidos = copia && typeof copia === "object" &&
+      copia.versao === 1 && Array.isArray(copia.encomendas) &&
+      copia.encomendas.every(encomendaValida) &&
+      Number.isFinite(Number(copia.metaMensal)) && Number(copia.metaMensal) >= 1;
+    if (!dadosValidos) {
+      alert("Este ficheiro não é uma cópia válida.");
+      return;
+    }
 
+    const confirmar = window.confirm(
+      `Importar ${copia.encomendas.length} encomenda(s) para a tua conta?\n\n` +
+      "As encomendas já existentes NÃO serão apagadas. " +
+      "Voltar a importar a mesma cópia pode criar duplicados. Continuar?"
+    );
+    if (!confirmar) return;
+
+    setOcupado(true);
+    try {
+      const linhas = copia.encomendas.map((item) =>
+        linhaParaGuardar(item, crypto.randomUUID(), idConta)
+      );
+      await inserirPorLotes(linhas);
+      await atualizarEncomendas();
+      if (contaAtualRef.current === idConta) {
+        // A meta da cópia é proposta para o mês atual, sem substituir
+        // a meta online até a utilizadora clicar em "Guardar meta online".
+        if (metaPronta) {
+          setMetaPorConta((anterior) =>
+            anterior.id === idConta && anterior.mes === mesAtual
+              ? { ...anterior, valor: String(copia.metaMensal) }
+              : anterior
+          );
+          setMetaAviso("Meta da cópia preenchida. Confirma-a e clica em «Guardar meta online».");
+        }
+        setPesquisa("");
+        setFiltroEstado("Todos");
+        setFiltroMes("Todos");
+        limparFormulario();
+      }
+      alert("Cópia importada! As encomendas anteriores foram mantidas.");
+    } catch (error) {
+      alert(`Erro ao importar: ${error.message}. Verifica a lista antes de tentar novamente.`);
+      try { await atualizarEncomendas(); } catch { /* mantém estado anterior */ }
+    } finally { setOcupado(false); }
+  }
+
+  // Não mostrar encomendas de uma conta enquanto se verifica outra sessão.
+  if (!sessaoVerificada) {
+    return <main className="container" style={{ padding: 40 }}><p>A verificar a sessão...</p></main>;
+  }
+
+  if (!utilizador) {
+    return (
+      <div className="app">
+        <main className="container" style={{ paddingTop: 70, textAlign: "center" }}>
+          <h1>Gestor de Encomendas</h1>
+          <p>Entra na tua conta para veres as tuas encomendas.</p>
+          <a className="botao-principal" href="/auth-test"
+            style={{ display: "inline-block", textDecoration: "none", marginTop: 20 }}>
+            Entrar ou criar conta
+          </a>
+        </main>
+      </div>
+    );
+  }
+
+  if (dadosDaConta !== idConta) {
+    return (
+      <div className="app">
+        <main className="container" style={{ paddingTop: 70, textAlign: "center" }}>
+          <h1>Gestor de Encomendas</h1>
+          {erroLeitura ? (
+            <>
+              <p>Não foi possível carregar as tuas encomendas: {erroLeitura}</p>
+              <button className="botao-principal" onClick={() => setRecarregar((n) => n + 1)}>
+                Tentar novamente
+              </button>
+            </>
+          ) : <p>A carregar as tuas encomendas...</p>}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -400,7 +719,12 @@ function exportarCopia() {
           </div>
         </div>
 
-        <span className="versao">Versão 1.0</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <small title={utilizador.email}>{utilizador.email}</small>
+          <button type="button" className="estado" onClick={terminarSessao} disabled={ocupado}>
+            Terminar sessão
+          </button>
+        </div>
       </header>
 
       <main className="container">
@@ -456,8 +780,30 @@ function exportarCopia() {
         min="1"
         step="1"
         value={metaMensal}
-        onChange={(e) => setMetaMensal(e.target.value)}
+        onChange={(e) => mudarMetaMensal(e.target.value)}
+        disabled={!metaPronta || metaCarregando || metaGuardando}
       />
+      <button
+        type="button"
+        className="botao-principal"
+        style={{ marginTop: 10 }}
+        onClick={guardarMetaMensal}
+        disabled={!metaPronta || !metaAlterada || metaGuardando || ocupado}
+      >
+        {metaGuardando ? "A guardar..." : "Guardar meta online"}
+      </button>
+      {metaCarregando && <small role="status">A carregar a meta deste mês...</small>}
+      {metaAviso && <small role="status">{metaAviso}</small>}
+      {metaErro && (
+        <>
+          <small role="alert" style={{ color: "#a32650" }}>{metaErro}</small>
+          {!metaPronta && (
+            <button type="button" className="estado" onClick={() => setRecarregarMetas((n) => n + 1)}>
+              Tentar novamente
+            </button>
+          )}
+        </>
+      )}
     </div>
   </div>
 
@@ -553,16 +899,17 @@ function exportarCopia() {
 <div className="copia-seguranca">
   <div>
     <strong>Os meus dados</strong>
-    <p>
-      Guarda uma cópia das tuas encomendas
-      para não perderes os registos.
-    </p>
+      <p>
+        Descarrega uma cópia das encomendas desta conta.
+        A importação acrescenta registos, sem apagar os existentes.
+      </p>
   </div>
 
   <button
     type="button"
     className="botao-principal"
     onClick={exportarCopia}
+    disabled={ocupado}
   >
     Descarregar cópia de segurança
   </button>
@@ -573,6 +920,7 @@ function exportarCopia() {
   type="file"
   accept=".json,application/json"
   onChange={importarCopia}
+  disabled={ocupado}
   hidden
 />
 
@@ -580,12 +928,27 @@ function exportarCopia() {
   type="button"
   className="botao-principal"
   onClick={() => ficheiroCopiaRef.current?.click()}
+  disabled={ocupado}
 >
-  Restaurar cópia de segurança
+  Importar cópia de segurança
 </button>
 
 </div>
 
+{antigasPorMigrar.length > 0 && (
+  <div className="copia-seguranca" style={{ marginTop: 18 }}>
+    <div>
+      <strong>Encomendas antigas encontradas neste navegador</strong>
+      <p>
+        Existem {antigasPorMigrar.length} encomenda(s) guardada(s) antes de ligares o Supabase.
+        Confirma que são tuas antes de as passar para esta conta.
+      </p>
+    </div>
+    <button type="button" className="botao-principal" onClick={migrarAntigas} disabled={ocupado}>
+      Passar encomendas antigas para a minha conta
+    </button>
+  </div>
+)}
 
         <div className="area-trabalho">
           <section className="painel" id="formulario-encomenda">
@@ -645,7 +1008,7 @@ function exportarCopia() {
                 required
               />
 
-              <button type="submit" className="botao-principal">
+              <button type="submit" className="botao-principal" disabled={ocupado}>
                 {idEmEdicao !== null
                   ? "Guardar alterações"
                   : "+ Adicionar encomenda"}
@@ -657,6 +1020,7 @@ function exportarCopia() {
                   className="botao-principal"
                   style={{ background: "#f0e2f8", color: "#73469b" }}
                   onClick={limparFormulario}
+                  disabled={ocupado}
                 >
                   Cancelar edição
                 </button>
@@ -765,6 +1129,7 @@ function exportarCopia() {
                         className="estado"
                         style={{ background: "#eee2f7", color: "#73469b" }}
                         onClick={() => iniciarEdicao(item)}
+                        disabled={ocupado}
                         aria-label={`Editar ${item.produto}`}
                       >
                         Editar
@@ -777,6 +1142,7 @@ function exportarCopia() {
                             : "estado pendente"
                         }
                         onClick={() => alterarEstado(item.id)}
+                        disabled={ocupado}
                       >
                         {item.estado}
                       </button>
@@ -785,6 +1151,7 @@ function exportarCopia() {
                         type="button"
                         className="eliminar"
                         onClick={() => eliminarEncomenda(item.id)}
+                        disabled={ocupado}
                         aria-label={`Eliminar ${item.produto}`}
                       >
                         ×
@@ -801,7 +1168,7 @@ function exportarCopia() {
       <footer className="rodape">
         Desenvolvido por Christina Fernandes
         <span>
-          Os dados são guardados apenas neste navegador.
+          As encomendas e as metas mensais guardadas ficam na tua conta Supabase.
         </span>
       </footer>
     </div>
