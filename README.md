@@ -1,16 +1,75 @@
-# React + Vite
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+# 💜 Gestor de Encomendas
 
-Currently, two official plugins are available:
+### Desenvolvido por Christina Fernandes
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Aplicação web criada para simplificar a gestão de encomendas, acompanhar vendas, controlar pontos e definir objetivos mensais.
 
-## React Compiler
+## 💡 Como surgiu a ideia?
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Este projeto nasceu de uma necessidade real.
 
-## Expanding the ESLint configuration
+A minha experiência na área das vendas levou-me a procurar uma forma mais simples de organizar encomendas e acompanhar resultados.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Decidi transformar essa necessidade num projeto de desenvolvimento web, colocando em prática os conhecimentos que tenho vindo a adquirir como Front-End Developer.
+
+## ✨ Funcionalidades
+
+- Registar, editar e eliminar encomendas
+- Acompanhar valores e pontos
+- Gerir encomendas pendentes e entregues
+- Pesquisar e filtrar encomendas
+- Definir metas mensais
+- Visualizar gráficos e resultados
+- Criar contas individuais de utilizador
+- Guardar informações numa base de dados online
+- Interface adaptada a diferentes dispositivos
+
+## 🛠️ Tecnologias utilizadas
+
+- React
+- JavaScript
+- HTML5 e CSS3
+- Vite
+- Supabase
+- Git e GitHub
+- Netlify
+
+## 🔐 Autenticação e dados
+
+A aplicação utiliza Supabase para autenticação e armazenamento de dados.
+
+Foram implementadas regras de segurança para separar as informações de cada utilizador.
+
+A integração e os fluxos de acesso continuam em aperfeiçoamento.
+
+## 🚀 Executar localmente
+
+1. Clonar o repositório.
+2. Instalar as dependências com `npm install`.
+3. Configurar as variáveis de ambiente do Supabase.
+4. Iniciar a aplicação com `npm run dev`.
+
+## 📌 Estado do projeto
+
+Aplicação funcional, em desenvolvimento contínuo, com melhorias de navegação e experiência de utilização em curso.
+
+## 👩‍💻 Autora
+
+**Christina Fernandes**
+
+Front-End Developer
+
+[GitHub](https://github.com/ChrisFernandes2025)
+
+Projeto desenvolvido com dedicação, aprendizagem e vontade de transformar problemas reais em soluções digitais. 💜
+
+
+
+## 📸 Imagens da aplicação
+
+### Painel principal
+![Painel principal](screenshot/gestor_encomendas_preview.png)
+
+### Gestão de encomendas
+![Gestão de encomendas](screenshot/gestor_encomendas_funcionalidades.png)
