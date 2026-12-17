@@ -5,8 +5,16 @@ import "./Auth.css";
 export default function Auth() {
   // O parâmetro na ligação permite mostrar a recuperação de palavra-passe
   // antes de o Supabase terminar de validar a sessão.
-  const linkRecuperacao =
-    new URLSearchParams(window.location.search).get("recuperar") === "1";
+  // Guarda a informação do link mesmo que o Supabase limpe o endereço.
+  const [linkRecuperacao] = useState(() => {
+    const parametros = new URLSearchParams(window.location.search);
+    const fragmento = new URLSearchParams(window.location.hash.slice(1));
+    return (
+      parametros.get("recuperar") === "1" ||
+      parametros.get("type") === "recovery" ||
+      fragmento.get("type") === "recovery"
+    );
+  });
 
   const [modo, setModo] = useState(
     linkRecuperacao ? "nova-palavra-passe" : "entrar"
@@ -64,13 +72,8 @@ export default function Auth() {
     };
   }, []);
 
-  useEffect(() => {
-    // Uma ligação de recuperação também inicia uma sessão temporária.
-    // Não devemos enviar a utilizadora para a página principal nesse caso.
-    if (utilizador && !linkRecuperacao && modo !== "nova-palavra-passe") {
-      window.location.replace("/");
-    }
-  }, [utilizador, linkRecuperacao, modo]);
+  // O redirecionamento só acontece depois de um login ou registo intencional.
+  // Assim, uma sessão de recuperação não é confundida com um login normal.
 
   function mudarModo(novoModo) {
     setModo(novoModo);
@@ -124,7 +127,7 @@ export default function Auth() {
         setConfirmacao("");
         if (data.session) {
           setUtilizador(data.session.user);
-          setMensagem("Conta criada e sessão iniciada.");
+          window.location.replace("/");
         } else {
           setMensagem(
             "Pedido recebido. Consulta o teu email para confirmar a conta. Depois, inicia sessão."
@@ -138,6 +141,7 @@ export default function Auth() {
         if (error) throw error;
         setUtilizador(data.user);
         setPalavraPasse("");
+        window.location.replace("/");
       }
     } catch (falha) {
       setErro(falha.message || "Ocorreu um erro. Tenta novamente.");
@@ -269,7 +273,14 @@ export default function Auth() {
               para que possas acompanhar tudo onde quer que estejas.
             </p>
             {erro && <p className="auth-erro" role="alert">{erro}</p>}
-            <button type="button" className="auth-botao" onClick={sair}>
+            <button
+              type="button"
+              className="auth-botao"
+              onClick={() => window.location.replace("/")}
+            >
+              Abrir Gestor de Encomendas
+            </button>
+            <button type="button" className="auth-alternar" onClick={sair}>
               Terminar sessão
             </button>
           </>
