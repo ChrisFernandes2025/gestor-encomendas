@@ -95,6 +95,11 @@ function App() {
   const [erroLeitura, setErroLeitura] = useState("");
   const [recarregar, setRecarregar] = useState(0);
   const [ocupado, setOcupado] = useState(false);
+  const [mostrarEliminacao, setMostrarEliminacao] = useState(false);
+  const [palavraPasseEliminacao, setPalavraPasseEliminacao] = useState("");
+  const [confirmacaoEliminacao, setConfirmacaoEliminacao] = useState("");
+  const [erroEliminacao, setErroEliminacao] = useState("");
+  const [aEliminarConta, setAEliminarConta] = useState(false);
   const [encomendas, setEncomendas] = useState([]);
   const [produto, setProduto] = useState("");
   const [pesquisa, setPesquisa] = useState("");
@@ -293,6 +298,59 @@ function App() {
       return;
     }
     window.location.assign("/auth-test");
+  }
+
+  // A eliminação só é permitida depois de nova verificação da palavra-passe
+  // no SERVIDOR, dentro da Edge Function "eliminar-minha-conta".
+  async function eliminarMinhaConta(evento) {
+    evento.preventDefault();
+    if (ocupado || aEliminarConta || !utilizador?.email) return;
+
+    if (confirmacaoEliminacao.trim() !== "ELIMINAR") {
+      setErroEliminacao("Escreve ELIMINAR para confirmar a tua decisão.");
+      return;
+    }
+    if (!palavraPasseEliminacao) {
+      setErroEliminacao("Introduz a palavra-passe da tua conta.");
+      return;
+    }
+    if (!window.confirm(
+      "Tens a certeza? A tua conta, as encomendas e as metas serão " +
+      "eliminadas definitivamente. Esta ação não pode ser anulada."
+    )) return;
+
+    setAEliminarConta(true);
+    setErroEliminacao("");
+
+    try {
+      // A função do Supabase DEVE confirmar novamente a palavra-passe,
+      // identificar a conta autenticada e só depois eliminar essa conta.
+      const { data: resposta, error } = await supabase.functions.invoke(
+        "eliminar-minha-conta",
+        {
+          body: {
+            confirmacao: "ELIMINAR",
+            palavraPasse: palavraPasseEliminacao,
+          },
+        }
+      );
+      if (error || !resposta?.sucesso) {
+        throw new Error("Não foi possível confirmar a identidade ou eliminar a conta.");
+      }
+
+      setPalavraPasseEliminacao("");
+      setConfirmacaoEliminacao("");
+      // Depois da resposta de sucesso, remove a sessão deste dispositivo.
+      await supabase.auth.signOut({ scope: "local" });
+      window.location.replace("/auth-test");
+    } catch (falha) {
+      setPalavraPasseEliminacao("");
+      setErroEliminacao(
+        falha.message || "Não foi possível eliminar a conta. Tenta novamente."
+      );
+    } finally {
+      setAEliminarConta(false);
+    }
   }
 
   // Os registos antigos mantêm-se no navegador, até autorização explícita.
@@ -724,10 +782,94 @@ function exportarCopia() {
           <button type="button" className="estado" onClick={terminarSessao} disabled={ocupado}>
             Terminar sessão
           </button>
+
+          <button
+            type="button"
+            className="estado"
+            onClick={() => {
+              setMostrarEliminacao((anterior) => !anterior);
+              setPalavraPasseEliminacao("");
+              setConfirmacaoEliminacao("");
+              setErroEliminacao("");
+            }}
+            disabled={ocupado || aEliminarConta}
+            style={{ color: "#b42318", border: "1px solid #b42318", background: "#fff5f5" }}
+          >
+            Eliminar a minha conta
+          </button>
         </div>
       </header>
 
       <main className="container">
+        {mostrarEliminacao && (
+          <section
+            aria-labelledby="titulo-eliminar-conta"
+            style={{
+              marginBottom: 24,
+              padding: 22,
+              borderRadius: 16,
+              border: "1px solid #d92d20",
+              background: "#fff7f6",
+              color: "#702018",
+            }}
+          >
+            <h2 id="titulo-eliminar-conta">Eliminar a minha conta</h2>
+            <p>
+              Esta ação é definitiva. A tua conta, as encomendas e as metas
+              guardadas online serão eliminadas. Se precisares, descarrega antes
+              uma cópia de segurança dos teus dados.
+            </p>
+            <form onSubmit={eliminarMinhaConta}>
+              <label htmlFor="confirmar-eliminacao">Escreve ELIMINAR para confirmar</label>
+              <input
+                id="confirmar-eliminacao"
+                type="text"
+                autoComplete="off"
+                value={confirmacaoEliminacao}
+                onChange={(e) => setConfirmacaoEliminacao(e.target.value)}
+                disabled={aEliminarConta}
+                required
+              />
+              <label htmlFor="senha-eliminacao">Confirma a tua palavra-passe</label>
+              <input
+                id="senha-eliminacao"
+                type="password"
+                autoComplete="current-password"
+                value={palavraPasseEliminacao}
+                onChange={(e) => setPalavraPasseEliminacao(e.target.value)}
+                disabled={aEliminarConta}
+                required
+              />
+              {erroEliminacao && (
+                <p role="alert" style={{ color: "#b42318" }}>{erroEliminacao}</p>
+              )}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 16 }}>
+                <button
+                  type="submit"
+                  className="estado"
+                  disabled={aEliminarConta || ocupado ||
+                    confirmacaoEliminacao.trim() !== "ELIMINAR" || !palavraPasseEliminacao}
+                  style={{ background: "#b42318", color: "white", border: "1px solid #b42318" }}
+                >
+                  {aEliminarConta ? "A eliminar..." : "Confirmar eliminação definitiva"}
+                </button>
+                <button
+                  type="button"
+                  className="estado"
+                  disabled={aEliminarConta}
+                  onClick={() => {
+                    setMostrarEliminacao(false);
+                    setPalavraPasseEliminacao("");
+                    setConfirmacaoEliminacao("");
+                    setErroEliminacao("");
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
         <section className="apresentacao">
           <span className="destaque">O meu espaço de gestão</span>
           <h1>Gestor de Encomendas</h1>
