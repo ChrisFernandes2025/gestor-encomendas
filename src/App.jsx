@@ -1307,12 +1307,33 @@ function exportarCopia() {
         </div>
       </main>
 
-      <footer className="rodape">
-        Desenvolvido por Christina Fernandes
-        <span>
-          As encomendas e as metas mensais guardadas ficam na tua conta Supabase.
-        </span>
-      </footer>
+      
+<footer className="rodape">
+  Desenvolvido por Christina Fernandes
+
+  <span>
+    As encomendas e as metas mensais guardadas ficam na tua conta Supabase.
+  </span>
+
+  <div
+    style={{
+      display: "flex",
+      justifyContent: "center",
+      flexWrap: "wrap",
+      gap: "18px",
+      marginTop: "12px",
+    }}
+  >
+    <a href="/privacidade.html">
+      Política de Privacidade
+    </a>
+
+    <a href="/eliminar-conta.html">
+      Eliminação de conta e dados
+    </a>
+  </div>
+</footer>
+
     </div>
   );
 }
